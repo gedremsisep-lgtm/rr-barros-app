@@ -3,6 +3,6 @@
   "apkVersionCode": 6,
   "apkVersionName": "1.5",
   "apkUrl": "https://gedremsisep-lgtm.github.io/rr-barros-app/RR-Barros.apk",
-  "publicadoEm": "2026-11-30T17:02:07Z",
-  "notas": "Sistema: botao Reler tudo da nuvem em Configuracoes (deixa o computador igual a nuvem), altura de foto padrao 20 mm, foto anexada herda o relatorio"
+  "publicadoEm": "2026-11-30T19:03:11Z",
+  "notas": "Sistema: corrige a leitura da nuvem que travava o programa (fotos nao carregavam e nao dava para editar) e iguala o computador a nuvem sozinho na primeira vez"
 }
