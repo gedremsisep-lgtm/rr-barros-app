@@ -3,6 +3,6 @@
   "apkVersionCode": 6,
   "apkVersionName": "1.5",
   "apkUrl": "https://gedremsisep-lgtm.github.io/rr-barros-app/RR-Barros.apk",
-  "publicadoEm": "2026-11-27T17:47:48Z",
-  "notas": "App 047 e sistema 046: foto tirada no celular nunca mais e apagada por ordem do computador, conferencia automatica entre app e sistema, e lixeira no escritorio "
+  "publicadoEm": "2026-11-30T17:02:07Z",
+  "notas": "Sistema: botao Reler tudo da nuvem em Configuracoes (deixa o computador igual a nuvem), altura de foto padrao 20 mm, foto anexada herda o relatorio"
 }
