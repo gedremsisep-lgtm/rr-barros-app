@@ -1,7 +1,7 @@
 {
   "_comentario": "CHAVES DO SISTEMA RR BARROS. Troque um valor, salve e suba este arquivo: todos os celulares e o escritorio obedecem em poucos minutos, sem instalar nada. Nada aqui apaga dado.",
 
-  "bloqueado": false,
+  "bloqueado": true,
   "mensagem": "Sistema temporariamente indisponível. Procure o gestor.",
   "liberados": ["juvenil.lopes"],
 
