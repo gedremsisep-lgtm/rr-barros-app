@@ -3,7 +3,7 @@
 
   "bloqueado": true,
   "mensagem": "Sistema temporariamente indisponível. Procure o gestor.",
-  "liberados": ["juvenil.lopes"],
+  "liberados": [],
 
   "usuariosBloqueados": [],
   "salvarArquivos": true,
