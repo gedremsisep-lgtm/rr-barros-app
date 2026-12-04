@@ -278,10 +278,12 @@ button,input,select,textarea{font-family:inherit;font-size:16px;color:var(--text
     <div id="s-pos"></div>
     <div class="brow" style="margin-top:9px">
       <button class="btn sm" style="flex:1" onclick="conferirAgora()"><i class="ti ti-checkup-list"></i>Conferir com o sistema</button>
-      <button class="btn sm" style="flex:1" onclick="seqEnviarFotos(false)"><i class="ti ti-cloud-up"></i>Só enviar</button>
+      <button class="btn sm" style="flex:1" onclick="seqSoEnviar()"><i class="ti ti-cloud-up"></i>Só enviar</button>
       <button class="btn sm" style="flex:1" onclick="seqGerarPDF(true)"><i class="ti ti-file-type-pdf"></i>Só o PDF</button>
       <button class="btn sm" style="flex:1" onclick="seqPlanilha()"><i class="ti ti-table-export"></i>Planilha</button>
     </div>
+    <button class="btn sm" style="margin-top:9px" onclick="reenviarRelatorioAtual()"><i class="ti ti-send-2"></i>Reenviar relatório ao escritório</button>
+    <div id="s-compart"></div>
     <div class="al ai" id="s-prog"><i class="ti ti-loader-2"></i><span></span></div>
     <div class="al ag" id="s-ok"><i class="ti ti-circle-check"></i><span></span></div>
     <div class="al ae" id="s-err"><i class="ti ti-alert-circle"></i><span></span></div>
@@ -311,10 +313,18 @@ button,input,select,textarea{font-family:inherit;font-size:16px;color:var(--text
     <div class="sh"><i class="ti ti-cloud-up"></i>Envio para o escritório</div>
     <div id="e-status" style="font-size:14px;margin-bottom:12px"></div>
     <button class="btn p" onclick="sincronizar(false)"><i class="ti ti-refresh"></i>Sincronizar agora</button>
+    <div class="al ai" id="e-prog"><i class="ti ti-loader-2"></i><span></span></div>
     <div class="al ag" id="e-ok"><i class="ti ti-circle-check"></i><span></span></div>
     <div class="al ae" id="e-err"><i class="ti ti-alert-circle"></i><span></span></div>
     <p style="font-size:13px;color:var(--text2);margin-top:12px">
       Você pode lançar furos sem internet o dia inteiro — tudo fica guardado no aparelho e sobe assim que a conexão voltar.</p>
+  </div>
+
+  <div class="card">
+    <div class="sh"><i class="ti ti-send-2"></i>Reenviar relatório</div>
+    <p style="font-size:13px;color:var(--text2);margin:0 0 10px">Escolha o relatório e toque em <b>Reenviar</b>: o app manda de novo ao escritório os furos, as fotos e o relatório, confere se chegaram e deixa o PDF pronto para compartilhar no WhatsApp.</p>
+    <div id="e-rels"></div>
+    <div id="e-compart"></div>
   </div>
 
   <!-- Fila de FOTOS: é diferente da fila de texto acima. As fichas (furos,
@@ -342,8 +352,7 @@ button,input,select,textarea{font-family:inherit;font-size:16px;color:var(--text
     <div class="fg"><label>Apelido do aparelho</label><input type="text" id="a-disp"></div>
     <div class="fg"><label>Enviar as fotos sozinho</label>
       <select id="a-envio">
-        <option value="sempre">Sempre que houver internet</option>
-        <option value="wifi">Só no Wi‑Fi (quando o aparelho souber informar)</option>
+        <option value="sempre">Sempre que houver internet (Wi‑Fi ou dados móveis)</option>
         <option value="nunca">Só quando eu mandar</option>
       </select>
       <div style="font-size:12px;color:var(--text2);margin-top:5px">
@@ -460,7 +469,7 @@ button,input,select,textarea{font-family:inherit;font-size:16px;color:var(--text
    Companheiro do sistema de Relatório Fotográfico. Funciona offline e
    sincroniza pela mesma tabela na nuvem usada pelo computador.
    ====================================================================== */
-const APP_VERSION = '20261127-047';
+const APP_VERSION = '20261203-049';
 
 /* ======================================================================
    CONFIGURAÇÃO DA NUVEM — preencha UMA VEZ, antes de publicar o app.
@@ -858,7 +867,9 @@ function sair(){
 const CFG_KEY='rrbapp_cfg', FILA_KEY='rrbapp_fila', PULL_KEY='rrbapp_ultimo';
 let SYNC={url:'',key:'',tabela:'rrb_registros',org:'RRBARROS',empresa:'RR BARROS'};
 let ID={nome:'',login:'',perfil:'b',equipe:'',dispositivo:'',qualidade:1000};
-let OCUPADO=false;
+let OCUPADO=false;            /* legado: não use */
+let ENVIANDO=0, BAIXANDO=0;   /* instante em que começou; 0 = parado */
+const esperar=ms=>new Promise(r=>setTimeout(r,ms));
 
 function carregarCfg(){
   try{ const c=JSON.parse(localStorage.getItem(CFG_KEY)||'{}');
@@ -880,7 +891,7 @@ function fila(store,uid,del){
   f.push({store,uid,del:!!del,ts:Date.now()});
   localStorage.setItem(FILA_KEY,JSON.stringify(f));
   pintarChip();
-  if(navigator.onLine && conectado()){ clearTimeout(window._st); window._st=setTimeout(()=>sincronizar(true),3500); }
+  if(conectado()){ clearTimeout(window._st); window._st=setTimeout(()=>sincronizar(true),2500); }
 }
 function lerFila(){ try{return JSON.parse(localStorage.getItem(FILA_KEY)||'[]')}catch(e){return []} }
 function gravarFila(f){ localStorage.setItem(FILA_KEY,JSON.stringify(f)); }
@@ -969,14 +980,38 @@ function comprimir(file,maxW,q){
 }
 
 /* ---------------------------- SINCRONIZAÇÃO ----------------------------- */
+/* Nenhum pedido à nuvem pode ficar pendurado: no sinal fraco dos dados móveis
+   uma conexão que não responde segurava o envio para sempre, em silêncio, e o
+   app só voltava a enviar se fosse fechado e aberto de novo. Agora todo pedido
+   tem prazo; passou, ele cai com erro e tenta de novo. */
+async function comPrazo(url, opts, ms){
+  const ac = (typeof AbortController!=='undefined') ? new AbortController() : null;
+  const t = setTimeout(()=>{ try{ ac && ac.abort(); }catch(e){} }, ms);
+  try{
+    return await fetch(url, ac ? {...opts, signal:ac.signal} : opts);
+  }catch(e){
+    if(e && e.name==='AbortError') throw new Error('Sinal fraco: a nuvem não respondeu a tempo.');
+    throw e;
+  }finally{ clearTimeout(t); }
+}
 async function syncFetch(caminho,opts){
   opts=opts||{};
-  const r=await fetch((SYNC.url||'').replace(/\/+$/,'')+'/rest/v1/'+caminho,{...opts,
-    headers:{apikey:SYNC.key,Authorization:'Bearer '+SYNC.key,'Content-Type':'application/json',...(opts.headers||{})}});
+  const ms = opts.method==='POST' ? 90000 : 60000;
+  const r=await comPrazo((SYNC.url||'').replace(/\/+$/,'')+'/rest/v1/'+caminho,{...opts,
+    headers:{apikey:SYNC.key,Authorization:'Bearer '+SYNC.key,'Content-Type':'application/json',...(opts.headers||{})}}, ms);
   if(!r.ok) throw new Error('HTTP '+r.status+' · '+(await r.text()).slice(0,160));
   return r;
 }
+/* Só um envio por vez, mas quem chega durante outro espera a vez em vez de
+   desistir — e um envio que travou há mais de dois minutos é dado por morto. */
 async function enviar(){
+  const t0=Date.now();
+  while(ENVIANDO && Date.now()-ENVIANDO<150000 && Date.now()-t0<150000) await esperar(400);
+  ENVIANDO=Date.now(); pintarChip();
+  try{ return await _enviarFila(); }
+  finally{ ENVIANDO=0; pintarChip(); }
+}
+async function _enviarFila(){
   const f=lerFila(); if(!f.length) return 0;
   const lote=[];
   for(const it of f){
@@ -984,6 +1019,15 @@ async function enviar(){
     const all=await dbGetAll(it.store);
     const rec=all.find(x=>x.uid===it.uid); if(!rec) continue;
     const limpo={...rec}; delete limpo.id;
+    /* Região e fiscal quem põe é o escritório. Ao regravar o relatório inteiro,
+       o celular apagava esses dois campos na nuvem. Se aqui estão vazios e lá
+       existem, os de lá são mantidos. */
+    if(it.store==='relatorios'){
+      const q = `${SYNC.tabela}?select=dados&org=eq.${encodeURIComponent(SYNC.org)}&uid=eq.${encodeURIComponent(it.uid)}`;
+      const cl = await (await syncFetch(q,{method:'GET'})).json();
+      const cd = cl && cl[0] && cl[0].dados;
+      if(cd) for(const k of ['regiao','fiscal']) if(!String(limpo[k]||'').trim() && String(cd[k]||'').trim()) limpo[k]=cd[k];
+    }
     lote.push({uid:it.uid,org:SYNC.org,store:it.store,dados:limpo,deletado:false,atualizado_em:new Date().toISOString()});
   }
   for(let i=0;i<lote.length;i+=3){
@@ -1086,7 +1130,13 @@ async function baixar(){
   repararMarcaUmaVez();
   let {ts, uid} = _cursorLer(localStorage.getItem(PULL_KEY));
   let total=0,rodadas=0;
-  while(rodadas++<25){
+  /* O índice de cada loja é montado UMA vez por rodada. Antes cada registro
+     baixado relia a loja inteira só para achar um uid: num aparelho novo, com
+     dezenas de milhares de registros na nuvem, isso levava horas e o envio
+     ficava parado esperando. */
+  const _idx = {};
+  const indice = async st=>{ if(!_idx[st]){ const m=new Map(); for(const x of await dbGetAll(st)) m.set(x.uid,x); _idx[st]=m; } return _idx[st]; };
+  while(rodadas++<80){
     let linhas = await _paginaSync(ts, uid, 200);
     if(!linhas.length) break;
     if(_cursorModo === 'simples'){
@@ -1101,8 +1151,8 @@ async function baixar(){
       ts = ln.atualizado_em; uid = ln.uid;
       if(_cursorModo === 'simples') _jaAplicado.add(ln.uid);
       if(!SYNC_STORES.includes(ln.store)) continue;
-      const all=await dbGetAll(ln.store);
-      const local=all.find(x=>x.uid===ln.uid);
+      const _m = await indice(ln.store);
+      const local = _m.get(ln.uid);
       if(ln.deletado){
         /* Foto tirada neste aparelho é prova, e prova não se apaga por ordem
            vinda de fora. Até 23/11/2026 uma exclusão feita no computador
@@ -1112,11 +1162,10 @@ async function baixar(){
            de cadastro) continua obedecendo. */
         if(local){
           if((ln.store==='fotos' || ln.store==='furos') && ehDesteAparelho(local)){
-            await _rawPut(ln.store, {...local,
-              excluidoNoEscritorio:true,
-              excluidoNoEscritorioEm: ln.atualizado_em});
+            const marc = {...local, excluidoNoEscritorio:true, excluidoNoEscritorioEm: ln.atualizado_em};
+            await _rawPut(ln.store, marc); _m.set(ln.uid, marc);
           } else {
-            await _rawDel(ln.store, local.id);
+            await _rawDel(ln.store, local.id); _m.delete(ln.uid);
           }
         }
         total++; continue;
@@ -1124,10 +1173,11 @@ async function baixar(){
       if(local && (local._ts||0) > new Date(ln.atualizado_em).getTime()+1500) continue;
       const rec={...(ln.dados||{}),uid:ln.uid};
       /* Cada aparelho tem seus próprios ids locais — o vínculo real é o uid da medição. */
-      if(local){ rec.id=local.id; await _rawPut(ln.store,rec); }
-      else { delete rec.id; await _rawAdd(ln.store,rec); }
+      if(local){ rec.id=local.id; await _rawPut(ln.store,rec); _m.set(ln.uid, rec); }
+      else { delete rec.id; rec.id = await _rawAdd(ln.store,rec); _m.set(ln.uid, rec); }
       total++;
     }
+    await esperar(0);   /* deixa a tela respirar entre as páginas */
     localStorage.setItem(PULL_KEY, _cursorGravar(ts, uid));
     if(linhas.length < 200 && _cursorModo === 'par') break;
   }
@@ -1135,13 +1185,19 @@ async function baixar(){
 }
 async function sincronizar(silencioso){
   if(!conectado()){ if(!silencioso) alerta('e-err','Este app ainda não foi ligado ao sistema do escritório.'); return; }
-  if(OCUPADO) return;
-  OCUPADO=true; pintarChip();
+  /* ENVIAR vem primeiro e não espera BAIXAR: uma baixada demorada não pode
+     segurar o que o apontador acabou de mandar. */
+  if(window._sincNaVez && Date.now()-window._sincNaVez < 150000) return;
+  window._sincNaVez = Date.now(); pintarChip();
   try{
     const env=await enviar();
-    const bai=await baixar();
     localStorage.setItem('rrbapp_quando',new Date().toISOString());
     localStorage.removeItem('rrbapp_erro');
+    let bai=0;
+    if(!(BAIXANDO && Date.now()-BAIXANDO<900000)){
+      BAIXANDO=Date.now(); pintarChip();
+      try{ bai=await baixar(); }finally{ BAIXANDO=0; }
+    }
     await relMigrar();   /* furos vindos do escritório entram no relatório do dia/equipe deles */
     if(!silencioso) alerta('e-ok',`Pronto: <b>${env}</b> enviado(s), <b>${bai}</b> recebido(s) do escritório.`);
     await preencherListas(); await renderMeus(); pintarEnvio();
@@ -1151,14 +1207,14 @@ async function sincronizar(silencioso){
     console.error(err);
     localStorage.setItem('rrbapp_erro', String(err && err.message || err));
     if(!silencioso) alerta('e-err','Não foi possível sincronizar: '+esc(err.message||err)+'<br>Verifique a internet e tente de novo. Nada foi perdido.',9000);
-  }finally{ OCUPADO=false; pintarChip(); pintarEnvio(); }
+  }finally{ window._sincNaVez=0; pintarChip(); pintarEnvio(); }
 }
 function pintarChip(){
   const c=$('chip'); const pend=lerFila().length;
   if(!conectado()){ c.className='chip off'; c.innerHTML='<i class="ti ti-cloud-off"></i>Sem conexão'; }
-  else if(OCUPADO){ c.className='chip busy'; c.innerHTML='<i class="ti ti-refresh"></i>Enviando'; }
+  else if(ENVIANDO||BAIXANDO){ c.className='chip busy'; c.innerHTML='<i class="ti ti-refresh"></i>Enviando'; }
   else if(!navigator.onLine){ c.className='chip pend'; c.innerHTML=`<i class="ti ti-wifi-off"></i>${pend?pend+' na fila':'Offline'}`; }
-  else if(pend){ c.className='chip pend'; c.innerHTML=`<i class="ti ti-cloud-up"></i>${pend} p/ enviar`; }
+  else if(pend){ c.className='chip pend'; c.innerHTML=`<i class="ti ti-cloud-up"></i>${pend} p/ enviar`+(localStorage.getItem('rrbapp_erro')?' · tentando':''); }
   else { c.className='chip ok'; c.innerHTML='<i class="ti ti-cloud-check"></i>Em dia'; }
 }
 function pintarGpsAjustes(){
@@ -1188,6 +1244,7 @@ function pintarEnvio(){
     ? `Ligado a <b>${esc(SYNC.empresa||SYNC.org)}</b><br><span class="mono">${esc((SYNC.url||'').slice(0,44))}...</span>`
     : 'Este app ainda não foi ligado ao sistema do escritório.';
   pintarFilaFotos();
+  if(TELA==='enviar') pintarRelsEnvio();
 }
 
 /* A fila das fotos. Mostra o que está preso, deixa esvaziar e vai dizendo
@@ -2327,11 +2384,11 @@ async function miniCompletar(fotos, jaTem){
   if(fez && TELA==='seq') seqRender();
 }
 async function stEnviar(caminho, dataUrl){
-  const r = await fetch((SYNC.url||'').replace(/\/+$/,'')+'/storage/v1/object/'+BUCKET+'/'+caminho, {
+  const r = await comPrazo((SYNC.url||'').replace(/\/+$/,'')+'/storage/v1/object/'+BUCKET+'/'+caminho, {
     method:'POST',
     headers:{apikey:SYNC.key, Authorization:'Bearer '+SYNC.key, 'x-upsert':'true', 'Content-Type':'image/jpeg'},
     body: dataUrlParaBlob(dataUrl)
-  });
+  }, 120000);
   if(!r.ok) throw new Error('Envio da foto: HTTP '+r.status+' '+(await r.text()).slice(0,110));
   return stUrlPublica(caminho);
 }
@@ -3091,7 +3148,7 @@ function pintarPosRelatorio(qtdFuros){
         um único documento com todas as fotos.</div>
       <button class="btn o" onclick="seqNovoRelatorio()"><i class="ti ti-file-plus"></i>Gerar novo relatório</button>
       <div class="brow" style="margin-top:9px">
-        <button class="btn sm" style="flex:1" onclick="seqGerarPDF(true)"><i class="ti ti-file-type-pdf"></i>Enviar o PDF de novo</button>
+        <button class="btn sm" style="flex:1" onclick="seqGerarPDF(true)"><i class="ti ti-brand-whatsapp"></i>Compartilhar o PDF</button>
         <button class="btn sm" style="flex:1" onclick="seqReabrir()"><i class="ti ti-edit"></i>Reabrir para corrigir</button>
       </div></div>`;
   } else {
@@ -3164,12 +3221,29 @@ function SRV_OPCOES(sel){
 }
 
 /* -------------------- envio das fotos + PDF do relatório ---------------- */
+/* O que o apontador espera ao tocar em enviar: tudo sai agora — fotos,
+   furos e relatório — e o app diz com clareza se saiu ou o que ficou. */
+async function enviarFilaAgora(){
+  let erro = '';
+  for(let t=1; t<=3; t++){
+    try{ await enviar(); erro=''; break; }
+    catch(e){ erro = String(e && e.message || e); await esperar(1500*t); }
+  }
+  const restante = lerFila().length;
+  if(erro) localStorage.setItem('rrbapp_erro', erro); else localStorage.removeItem('rrbapp_erro');
+  pintarChip(); pintarEnvio();
+  return {ok: !erro && restante===0, restante, erro};
+}
+function avisoFila(r){
+  return r.ok ? '' : `<b>${r.restante}</b> lançamento(s) ainda não chegaram ao escritório`
+    + (r.erro ? ` (${esc(r.erro)})` : '') + '. Ficam guardados e o app tenta de novo sozinho a cada minuto.';
+}
 async function seqEnviarFotos(silencioso){
   limpa('s-err','s-ok','s-aviso');
   if(travado()){ alerta('s-err', motivoDaTrava()); return false; }
   if(!pode('enviar')){ alerta('s-err', esc(avisoLimite('enviar'))); return false; }
   if(!conectado()){ alerta('s-err','O app não está ligado ao sistema do escritório.'); return false; }
-  if(!navigator.onLine){ alerta('s-err','Sem internet. As fotos ficam guardadas e sobem quando a conexão voltar.'); return false; }
+  if(!(await temInternet())){ alerta('s-err','Sem sinal agora. As fotos ficam guardadas e sobem sozinhas quando o sinal voltar.'); return false; }
   const furos = await seqFuros();
   const fotos = await fotosDe(furos);
   const todasPend = fotos.filter(x=>!x.enviada);
@@ -3248,6 +3322,7 @@ async function seqEnviarFotos(silencioso){
     }catch(err){ console.error(err); falhas++; }
   }
   limpa('s-prog');
+  const rFila = await enviarFilaAgora();   /* os lançamentos saem junto com as fotos */
   await seqRender();
   const nota = foraDaqui
     ? ` Outras <b>${foraDaqui}</b> foto(s) deste relatório estão sem arquivo`
@@ -3257,8 +3332,9 @@ async function seqEnviarFotos(silencioso){
   if(falhas) alerta('s-aviso', `<b>${ok}</b> foto(s) enviadas, <b>${falhas}</b> falharam.
     Toque em enviar de novo para tentar as que faltam.${nota}`, 0);
   else if(foraDaqui) alerta('s-aviso', `<b>${ok}</b> foto(s) enviadas ao escritório.${nota}`, 0);
-  else if(!silencioso) alerta('s-ok', `<b>${ok}</b> foto(s) enviadas ao escritório.`);
-  return falhas === 0;
+  else if(!silencioso && rFila.ok) alerta('s-ok', `<b>${ok}</b> foto(s) enviadas ao escritório.`);
+  if(!rFila.ok) alerta('s-aviso', avisoFila(rFila), 0);
+  return falhas === 0 && rFila.ok;
 }
 
 /* ====================================================================== */
@@ -3286,6 +3362,14 @@ function drenoParar(){ DRENO.parar = true; pintarEnvio(); }
    Resultado: a condição nunca era verdadeira e nada subia, calado.
    Agora o padrão é enviar com qualquer internet, e a rede serve só para
    avisar o fiscal, nunca para travar o envio. */
+/* navigator.onLine erra no Android: às vezes diz "sem internet" com os dados
+   móveis funcionando. Quando o apontador manda enviar, a palavra final é a
+   nuvem responder, não o que o aparelho acha. */
+async function temInternet(){
+  if(navigator.onLine) return true;
+  try{ await comPrazo((SYNC.url||'').replace(/\/+$/,'')+'/rest/v1/',{method:'GET',headers:{apikey:SYNC.key},cache:'no-store'},6000); return true; }
+  catch(e){ return false; }
+}
 function tipoDeRede(){
   const c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
   if(!c) return 'desconhecida';
@@ -3298,12 +3382,11 @@ function noWifi(){ return tipoDeRede() === 'wifi'; }
 /* 'sempre' | 'wifi' | 'nunca' — fica junto do resto da configuração */
 function politicaEnvio(){
   const p = (ID && ID.envioAuto) || 'sempre';
-  return (p === 'wifi' || p === 'nunca') ? p : 'sempre';
+  return p === 'nunca' ? 'nunca' : 'sempre';   /* Wi-Fi ou dados móveis: tanto faz */
 }
 function podeEnviarAuto(){
   const p = politicaEnvio();
   if(p === 'nunca') return false;
-  if(p === 'wifi')  return tipoDeRede() !== 'dados';   /* desconhecida conta como pode */
   return true;
 }
 
@@ -3314,7 +3397,7 @@ let AUTO_T = null, AUTO_LIGADO = false;
 async function autoEsvaziar(motivo){
   try{
     if(travado() || !pode('enviar')) return;
-    if(DRENO.rodando || !navigator.onLine || !conectado() || !podeEnviarAuto()) return;
+    if((DRENO.rodando && Date.now()-(DRENO.vivo||0) < 240000) || !conectado() || !podeEnviarAuto()) return;
     if(!(await filaFotos())) return;
     console.log('esvaziando sozinho —', motivo);
     await enviarPendentes();
@@ -3339,14 +3422,14 @@ async function filaFotos(){
 }
 
 async function enviarPendentes(){
-  if(DRENO.rodando) return;
+  if(DRENO.rodando && Date.now()-(DRENO.vivo||0) < 240000) return;   /* parado há 4 min = travou */
   limpa('e-err','e-ok');
   if(travado()){ alerta('e-err', motivoDaTrava()); return; }
   if(!pode('enviar')){ alerta('e-err', esc(avisoLimite('enviar'))); return; }
   if(!conectado()){ alerta('e-err','Este app não está ligado ao sistema do escritório.'); return; }
-  if(!navigator.onLine){ alerta('e-err','Sem internet. Ligue no Wi‑Fi e tente de novo.'); return; }
+  if(!(await temInternet())){ alerta('e-err','Sem sinal agora. Tente de novo quando o sinal voltar.'); return; }
 
-  DRENO = {rodando:true, parar:false, feitas:0, puladas:0, falhas:0, total:0, bytes:0, erro:''};
+  DRENO = {rodando:true, parar:false, feitas:0, puladas:0, falhas:0, total:0, bytes:0, erro:'', vivo:Date.now()};
   pintarEnvio();
   try{
     const chaves = await dbChaves('imagens');
@@ -3357,7 +3440,8 @@ async function enviarPendentes(){
 
     for(const id of chaves){
       if(DRENO.parar) break;
-      if(!navigator.onLine){ DRENO.erro = 'A internet caiu. O que já subiu está salvo — toque de novo quando voltar.'; break; }
+      DRENO.vivo = Date.now();
+      if(!navigator.onLine && !(await temInternet())){ DRENO.erro = 'A internet caiu. O que já subiu está salvo — toque de novo quando voltar.'; break; }
 
       let im = null;
       try{ im = await dbPeloId('imagens', id); }catch(e){}
@@ -3472,13 +3556,14 @@ async function carregarJsPDF(){
 }
 /* Monta o relatório no mesmo padrão do documento: 8 blocos por página A4,
    cada bloco com 2 furos, 4 fotos e a tabela Furo / Bairro-Rua / Serviço. */
-async function seqGerarPDF(compartilhar){
-  if(travado() || !pode('salvar')){ try{ alerta('s-err', esc(avisoLimite('salvar'))); }catch(e){} return; }
-  limpa('s-err','s-ok','s-aviso');
+const PA = ()=> window._pa || 's';
+async function seqGerarPDF(compartilhar, manter){
+  if(travado() || !pode('salvar')){ try{ alerta(PA()+'-err', esc(avisoLimite('salvar'))); }catch(e){} return; }
+  if(!manter) limpa(PA()+'-err',PA()+'-ok','s-aviso');
   try{
     const furos = await seqFuros();
-    if(!furos.length){ alerta('s-err','Não há furos lançados neste dia.'); return null; }
-    alerta('s-prog','Montando o relatório...',0);
+    if(!furos.length){ alerta(PA()+'-err','Não há furos lançados neste dia.'); return null; }
+    alerta(PA()+'-prog','Montando o relatório...',0);
     const jsPDF = await carregarJsPDF();
     const doc = new jsPDF({unit:'mm', format:'a4', orientation:'portrait', compress:true});
 
@@ -3486,6 +3571,26 @@ async function seqGerarPDF(compartilhar){
     const fotos = await fotosDe(furos);
     const mapaI = new Map();
     for(const fo of fotos){ const im = await dbUm('imagens','fotoUid',fo.uid); if(im) mapaI.set(fo.uid, im); }
+    /* Foto que já subiu e saiu do aparelho (ou foi tirada em outro celular): o
+       PDF busca a imagem na nuvem em vez de sair com um quadro cinza. */
+    const faltam = fotos.filter(fo=>!mapaI.has(fo.uid) && (fo.url||fo.urlMini));
+    let ixF = 0;
+    async function trazer(){
+      while(ixF < faltam.length){
+        const fo = faltam[ixF++];
+        try{
+          const r = await comPrazo(fo.url||fo.urlMini, {cache:'force-cache'}, 25000);
+          if(!r.ok) continue;
+          const b = await r.blob();
+          const d = await new Promise(res=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=()=>res(null); fr.readAsDataURL(b); });
+          if(d) mapaI.set(fo.uid, {carimbada:d});
+        }catch(e){ console.warn('foto da nuvem para o PDF', e); }
+      }
+    }
+    if(faltam.length){
+      alerta(PA()+'-prog',`Buscando ${faltam.length} foto(s) na nuvem para o PDF...`,0);
+      await Promise.all([trazer(),trazer(),trazer(),trazer()]);
+    }
     const mapaF = new Map(); fotos.forEach(x=>mapaF.set(x.furoUid+'|'+x.tipo,x));
 
     const pares = [];
@@ -3548,7 +3653,7 @@ async function seqGerarPDF(compartilhar){
       doc.text(`Página ${pag}`, LARG-M, 292, {align:'right'});
       doc.setTextColor(0);
     }
-    limpa('s-prog');
+    limpa(PA()+'-prog');
     const nome = REL_ATUAL
       ? `Relatorio_${relCod(REL_ATUAL)}_${relSlug(REL_ATUAL.equipe)}.pdf`
       : `Relatorio_${($('s-data').value||'').replace(/-/g,'')}.pdf`;
@@ -3556,8 +3661,8 @@ async function seqGerarPDF(compartilhar){
     if(compartilhar) await compartilharPDF(blob, nome);
     return {blob, nome};
   }catch(err){
-    limpa('s-prog');
-    alerta('s-err','Não deu para gerar o PDF: '+esc(err.message||err), 0);
+    limpa(PA()+'-prog');
+    alerta(PA()+'-err','Não deu para gerar o PDF: '+esc(err.message||err), 0);
     return null;
   }
 }
@@ -3648,19 +3753,141 @@ async function compartilharArquivo(blob, nome){
   setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
   alerta('s-ok','Planilha baixada no aparelho: <b>'+esc(nome)+'</b>');
 }
-async function compartilharPDF(blob, nome){
-  const arquivo = new File([blob], nome, {type:'application/pdf'});
-  if(navigator.canShare && navigator.canShare({files:[arquivo]})){
-    try{
-      await navigator.share({files:[arquivo], title:nome, text:'Relatório fotográfico'});
-      alerta('s-ok','Relatório enviado. Escolha o contato no WhatsApp.');
-      return;
-    }catch(e){ if(e && e.name === 'AbortError') return; }
-  }
+/* O compartilhamento do Android só abre se for pedido logo depois de um toque.
+   Montar o PDF leva vários segundos, e quando ele ficava pronto o toque já
+   tinha "vencido": o app baixava o arquivo em vez de abrir o WhatsApp. Agora o
+   PDF pronto aparece com um botão grande — o toque nele abre o compartilhar. */
+let PDF_PRONTO = null;
+function ofertarCompartilhar(){
+  if(!PDF_PRONTO) return;
+  const html = `<div class="card" style="margin:10px 0 0;padding:12px;background:var(--bg2)">
+    <div style="font-size:13.5px;margin-bottom:9px"><b>Relatório pronto para compartilhar</b><br>
+      <span style="color:var(--text2);font-size:12.5px">${esc(PDF_PRONTO.nome)}</span></div>
+    <button class="btn g" onclick="compartilharPronto()"><i class="ti ti-brand-whatsapp"></i>Compartilhar (WhatsApp)</button>
+    <button class="btn sm" style="margin-top:8px" onclick="salvarPronto()"><i class="ti ti-download"></i>Só salvar o PDF</button></div>`;
+  for(const id of ['s-compart','e-compart']){ const el = $(id); if(el) el.innerHTML = html; }
+}
+function salvarPronto(){
+  if(!PDF_PRONTO) return;
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob); a.download = nome; a.click();
+  a.href = URL.createObjectURL(PDF_PRONTO.blob); a.download = PDF_PRONTO.nome; a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
-  alerta('s-aviso','Este aparelho não abre o compartilhamento direto — o PDF foi baixado. Anexe-o no WhatsApp.',0);
+  alerta(TELA==='enviar'?'e-ok':'s-ok','PDF baixado no aparelho: <b>'+esc(PDF_PRONTO.nome)+'</b>',0);
+}
+async function compartilharPronto(){
+  if(!PDF_PRONTO) return;
+  const arquivo = new File([PDF_PRONTO.blob], PDF_PRONTO.nome, {type:'application/pdf'});
+  if(navigator.canShare && navigator.canShare({files:[arquivo]})){
+    try{ await navigator.share({files:[arquivo], title:PDF_PRONTO.nome, text:'Relatório fotográfico'}); return; }
+    catch(e){ if(e && e.name === 'AbortError') return; console.warn('compartilhar', e); }
+  }
+  alerta(TELA==='enviar'?'e-err':'s-err','Este aparelho não abre o compartilhamento direto. Toque em <b>Só salvar o PDF</b> e anexe o arquivo no WhatsApp.',0);
+}
+async function compartilharPDF(blob, nome){
+  PDF_PRONTO = {blob, nome};
+  ofertarCompartilhar();
+  /* se o toque ainda está valendo, abre o compartilhar sozinho */
+  if(navigator.userActivation && navigator.userActivation.isActive){ await compartilharPronto(); return; }
+  alerta(PA()+'-ok','Relatório pronto — toque em <b>Compartilhar (WhatsApp)</b> para mandar agora.',0);
+}
+/* "Só enviar": manda tudo e já deixa o PDF pronto para o WhatsApp */
+async function seqSoEnviar(){
+  await seqEnviarFotos(false);
+  await seqGerarPDF(true, true);
+}
+async function pdfDoRelatorio(uid, pa){
+  const rel = (await dbGetAll('relatorios')).find(r=>r.uid===uid && !r.deletado);
+  if(!rel) return null;
+  const velho = {rel:REL_ATUAL, data:$('s-data').value};
+  window._pa = pa || 's';
+  try{ REL_ATUAL = rel; $('s-data').value = rel.data; return await seqGerarPDF(true, true); }
+  finally{ REL_ATUAL = velho.rel; $('s-data').value = velho.data; window._pa = 's'; }
+}
+
+/* ---- Reenviar relatório: pelo que está neste aparelho, de qualquer dia ---- */
+let REENVIANDO = false;
+async function contarNaNuvem(uid){
+  const base = `${SYNC.tabela}?select=uid&org=eq.${encodeURIComponent(SYNC.org)}&deletado=eq.false`;
+  const rr = await (await syncFetch(base+`&store=eq.relatorios&uid=eq.${encodeURIComponent(uid)}`,{method:'GET'})).json();
+  const ff = await (await syncFetch(base+`&store=eq.furos&dados->>relatorioUid=eq.${encodeURIComponent(uid)}&limit=5000`,{method:'GET'})).json();
+  const fo = await (await syncFetch(base+`&store=eq.fotos&dados->>relatorioUid=eq.${encodeURIComponent(uid)}&limit=5000`,{method:'GET'})).json();
+  return {rel: rr.length>0, furos: ff.length, fotos: fo.length};
+}
+async function reenviarRelatorioAtual(){
+  if(!REL_ATUAL){ alerta('s-err','Nenhum relatório aberto neste dia.'); return; }
+  await reenviarRelatorio(REL_ATUAL.uid, 's');
+}
+async function reenviarRelatorio(uid, pa){
+  if(REENVIANDO) return;
+  pa = pa || 'e'; window._pa = pa;
+  const ok = m=>alerta(pa+'-ok', m, 0), er = m=>alerta(pa+'-err', m, 0), pr = m=>alerta(pa+'-prog', m, 0);
+  limpa(pa+'-ok', pa+'-err', pa+'-prog', 's-aviso');
+  if(travado()){ er(esc(motivoDaTrava())); return; }
+  if(!pode('enviar')){ er(esc(avisoLimite('enviar'))); return; }
+  if(!conectado()){ er('O app não está ligado ao sistema do escritório.'); return; }
+  if(!(await temInternet())){ er('Sem sinal agora. Tente de novo quando o sinal voltar.'); return; }
+  REENVIANDO = true;
+  try{
+    const rel   = (await dbGetAll('relatorios')).find(r=>r.uid===uid && !r.deletado);
+    const furos = (await dbGetAll('furos')).filter(f=>f.relatorioUid===uid && !f.deletado);
+    const fotos = (await dbGetAll('fotos')).filter(f=>f.relatorioUid===uid && !f.deletado);
+    if(!rel && !furos.length && !fotos.length){ er('Este aparelho não tem esse relatório.'); return; }
+    if(rel) fila('relatorios', rel.uid, false);
+    furos.forEach(f=>fila('furos', f.uid, false));
+    fotos.forEach(f=>fila('fotos', f.uid, false));
+    /* fotos cujo arquivo ainda só existe aqui sobem primeiro */
+    const comBytes = await uidsComBytes();
+    const pend = fotos.filter(f=>!f.enviada && comBytes.has(f.uid));
+    let falhaFoto = 0;
+    for(let i=0;i<pend.length;i++){
+      pr(`Enviando foto <b>${i+1}</b> de <b>${pend.length}</b>...<div class="barra"><div style="width:${Math.round((i/pend.length)*100)}%"></div></div>`);
+      try{
+        const im = await dbUm('imagens','fotoUid',pend[i].uid);
+        if(!(im && await subirUmaFoto(pend[i], im))) falhaFoto++;
+      }catch(e){ falhaFoto++; }
+    }
+    pr('Enviando furos e relatório ao escritório...');
+    let r = await enviarFilaAgora();
+    pr('Conferindo com o computador...');
+    const cf = await conferirRelatorio(uid);
+    if(cf && cf.repostas) r = await enviarFilaAgora();
+    let nuvem = null;
+    try{ nuvem = await contarNaNuvem(uid); }catch(e){ console.warn('contagem', e); }
+    limpa(pa+'-prog');
+    const aqui = `${furos.length} furo(s) e ${fotos.length} foto(s)`;
+    if(r.ok && nuvem && nuvem.rel && nuvem.furos >= furos.length){
+      ok(`Reenviado. No escritório agora: relatório <b>sim</b>, <b>${nuvem.furos}</b> furo(s) e <b>${nuvem.fotos}</b> foto(s) (neste aparelho: ${aqui}).`
+        + (falhaFoto ? ` <b>${falhaFoto}</b> foto(s) não subiram — toque em Reenviar de novo.` : ''));
+    } else {
+      er(`Reenviei, mas ainda não confirmei tudo no escritório.${nuvem?` Lá: <b>${nuvem.furos}</b> de ${furos.length} furo(s), <b>${nuvem.fotos}</b> foto(s).`:''} `
+        + (r.ok ? '' : avisoFila(r)) + ' Toque em Reenviar de novo quando o sinal melhorar.');
+    }
+    /* PDF pronto, com o botão do WhatsApp */
+    await pdfDoRelatorio(uid, pa);
+  }catch(e){
+    console.error(e);
+    limpa(pa+'-prog');
+    er('Não deu para reenviar agora: '+esc(e && e.message || e)+'. Nada foi perdido — tente de novo.');
+  }finally{ REENVIANDO = false; window._pa = 's'; }
+}
+let _PRE = false;
+async function pintarRelsEnvio(){
+  const box = $('e-rels'); if(!box || _PRE) return;
+  _PRE = true;
+  try{
+    const rels = (await dbGetAll('relatorios')).filter(r=>!r.deletado && (!ID.equipe || (r.equipe||'')===ID.equipe));
+    rels.sort((a,b)=> String(b.data).localeCompare(String(a.data)) || (b.seq||0)-(a.seq||0));
+    const furos = await dbGetAll('furos');
+    const cont = {}; furos.forEach(f=>{ if(!f.deletado) cont[f.relatorioUid] = (cont[f.relatorioUid]||0)+1; });
+    const lista = rels.slice(0,10);
+    box.innerHTML = lista.length ? lista.map(r=>`
+      <div style="display:flex;align-items:center;gap:8px;padding:9px 0;border-top:1px solid var(--border,#ddd)">
+        <div style="flex:1;font-size:13.5px"><b>${esc(relCod(r))}</b> · ${esc(fmtData(r.data))}<br>
+          <span style="color:var(--text2);font-size:12.5px">${esc(r.equipe||'')} · ${cont[r.uid]||0} furo(s) · ${esc(r.status||'')}</span></div>
+        <button class="btn sm" style="flex:none;width:auto;padding:8px 12px" onclick="reenviarRelatorio('${esc(r.uid)}','e')"><i class="ti ti-send-2"></i>Reenviar</button>
+      </div>`).join('') : '<div style="font-size:13px;color:var(--text2)">Nenhum relatório neste aparelho ainda.</div>';
+  }catch(e){ console.warn('lista de relatórios', e); }
+  _PRE = false;
 }
 async function seqConcluir(){
   limpa('s-err','s-ok','s-aviso');
@@ -3684,7 +3911,7 @@ async function seqConcluir(){
         ...(jaConcluido ? {corrigido:true, corrigidoPor:ID.nome, corrigidoEm:new Date().toISOString(), conferido:false} : {})
       });
     }
-    await sincronizar(true);
+    const rConc = await enviarFilaAgora();
     /* antes de dar o dia por fechado, conferir foto a foto com o computador:
        o que estiver só aqui volta para a fila na hora */
     CONF_ULTIMA = 0;
@@ -3692,8 +3919,10 @@ async function seqConcluir(){
       if(cf && cf.repostas) await sincronizar(true); }catch(e){ console.warn('conferência', e); }
     await seqGerarPDF(true);   /* um único PDF, com todas as fotos do relatório */
     await seqRender();
-    alerta('s-ok','Relatório <b>'+(REL_ATUAL?esc(relCod(REL_ATUAL)):'')+'</b> concluído — um documento só, com as '
+    const rFim = await enviarFilaAgora();
+    if(rFim.ok) alerta('s-ok','Relatório <b>'+(REL_ATUAL?esc(relCod(REL_ATUAL)):'')+'</b> concluído e <b>enviado ao escritório</b> — um documento só, com as '
       +'fotos de todos os furos. Toque em <b>Planilha</b> para mandar também os dados das dimensões.',0);
+    else alerta('s-aviso','Relatório <b>'+(REL_ATUAL?esc(relCod(REL_ATUAL)):'')+'</b> concluído neste aparelho, mas <b>ainda não chegou ao escritório</b>. '+avisoFila(rFim),0);
   };
   if(semFoto.length){
     /* o que falta é de um tipo só na maioria das vezes — oferecer a rodada
@@ -4383,7 +4612,7 @@ async function baixarRelatorio(uid){
     if(pronto()){
       pintarQuem(); ir('inicio');
       if(navigator.onLine) sincronizar(true);
-      setInterval(()=>{ if(!document.hidden && navigator.onLine) sincronizar(true); }, 120000);
+      setInterval(()=>{ if(!document.hidden) sincronizar(true); }, 60000);
       /* o endereço das fotos vai sendo completado de fundo, sem atrapalhar */
       setTimeout(completarCarimbos, 8000);
       setInterval(()=>{ if(!document.hidden && navigator.onLine) completarCarimbos(2); }, 45000);
