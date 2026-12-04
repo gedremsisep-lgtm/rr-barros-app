@@ -1,6 +1,6 @@
 {
   "systemVersion": "20261201-050",
   "exeVersion": "1.1.0",
-  "publicadoEm": "2026-12-01T00:52:00Z",
-  "notas": "Sistema 050: relatorio nao perde regiao, fiscal e conferencia quando o celular envia correcao"
+  "publicadoEm": "2026-12-04T18:33:49Z",
+  "notas": "App 049: envio com prazo e por qualquer rede, baixada rapida, Reenviar relatorio, PDF com fotos da nuvem e botao Compartilhar WhatsApp"
 }
