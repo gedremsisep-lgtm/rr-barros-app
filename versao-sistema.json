@@ -1,6 +1,6 @@
 {
-  "systemVersion": "20261201-050",
+  "systemVersion": "20261228-051",
   "exeVersion": "1.1.0",
-  "publicadoEm": "2026-12-04T18:33:49Z",
-  "notas": "App 049: envio com prazo e por qualquer rede, baixada rapida, Reenviar relatorio, PDF com fotos da nuvem e botao Compartilhar WhatsApp"
+  "publicadoEm": "2026-12-28T12:15:56Z",
+  "notas": "App 050 e Sistema 051: cada foto com endereco proprio na nuvem, sem gravar por cima de outra, e foto enviada nao perde mais a ligacao com o furo"
 }
