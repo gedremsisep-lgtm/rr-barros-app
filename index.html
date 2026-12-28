@@ -469,7 +469,7 @@ button,input,select,textarea{font-family:inherit;font-size:16px;color:var(--text
    Companheiro do sistema de Relatório Fotográfico. Funciona offline e
    sincroniza pela mesma tabela na nuvem usada pelo computador.
    ====================================================================== */
-const APP_VERSION = '20261203-049';
+const APP_VERSION = '20261228-050';
 
 /* ======================================================================
    CONFIGURAÇÃO DA NUVEM — preencha UMA VEZ, antes de publicar o app.
@@ -1126,6 +1126,32 @@ function repararMarcaUmaVez(){
     return true;
   }catch(e){ return false; }
 }
+/* Grava o que veio da nuvem, conferindo o registro como ele está NESTE instante.
+   A baixada compara com uma lista montada no começo da rodada; se uma foto
+   terminava de subir no meio dela, a versão antiga da ficha (sem o endereço do
+   arquivo) era gravada por cima da nova, e a foto ficava na nuvem sem ninguém
+   saber dela. Leitura e gravação vão numa transação só. */
+function _gravarDaNuvem(store, rec, instante, forcar){
+  return new Promise((res, rej)=>{
+    const tx = db.transaction(store,'readwrite'), os = tx.objectStore(store);
+    let saida = {rec, pulou:false, devolver:false};
+    tx.oncomplete = ()=>res(saida);
+    tx.onerror = tx.onabort = ()=>rej(tx.error || new Error('falha ao gravar o que veio da nuvem'));
+    const q = os.get(rec.id);
+    q.onsuccess = ()=>{
+      const a = q.result;
+      if(a && a.uid === rec.uid){
+        if(!forcar && (a._ts||0) > instante + 1500){ saida = {rec:a, pulou:true, devolver:false}; return; }
+        /* mesma foto, e só aqui se sabe onde o arquivo está: não esquecer */
+        if(store === 'fotos' && a.url && !rec.url && a.dataHora === rec.dataHora){
+          for(const k of ['enviada','url','urlMini','arquivo','arquivoMini','enviadaEm']) if(a[k] !== undefined) rec[k] = a[k];
+          saida.devolver = true;
+        }
+      }
+      os.put(rec);
+    };
+  });
+}
 async function baixar(){
   repararMarcaUmaVez();
   let {ts, uid} = _cursorLer(localStorage.getItem(PULL_KEY));
@@ -1173,7 +1199,13 @@ async function baixar(){
       if(local && (local._ts||0) > new Date(ln.atualizado_em).getTime()+1500) continue;
       const rec={...(ln.dados||{}),uid:ln.uid};
       /* Cada aparelho tem seus próprios ids locais — o vínculo real é o uid da medição. */
-      if(local){ rec.id=local.id; await _rawPut(ln.store,rec); _m.set(ln.uid, rec); }
+      if(local){
+        rec.id=local.id;
+        const g = await _gravarDaNuvem(ln.store, rec, new Date(ln.atualizado_em).getTime(), false);
+        _m.set(ln.uid, g.rec);
+        if(g.pulou) continue;
+        if(g.devolver) fila(ln.store, ln.uid, false);
+      }
       else { delete rec.id; rec.id = await _rawAdd(ln.store,rec); _m.set(ln.uid, rec); }
       total++;
     }
@@ -2296,10 +2328,29 @@ async function carimbar(fonte, m){
 /* ====================================================================== */
 /*                     ENVIO DAS IMAGENS PARA O STORAGE                    */
 /* ====================================================================== */
+/* O endereço de cada foto é só dela. Antes a pasta guardava apenas os 16
+   últimos caracteres do relatório: sumia o ano e, na Equipe III, também o mês
+   — a foto de 16/11 caía no lugar da de 16/10. E dois furos com o mesmo número
+   no mesmo relatório gravavam no mesmo arquivo. Agora a pasta leva o relatório
+   inteiro e o nome leva a identidade da foto e o instante em que foi tirada:
+   nenhuma foto nova consegue cair em cima de outra. */
+function stBase(fo){
+  const limpo = s => String(s||'').replace(/[^A-Za-z0-9_-]+/g,'-');
+  const rel = limpo(fo.relatorioUid || 'sem-relatorio');
+  const quando = (Date.parse(fo.dataHora) || 0).toString(36);
+  return `${rel}/furo-${String(fo.furoNum).padStart(3,'0')}-${limpo(fo.tipo)}-${limpo(fo.uid).slice(0,13)}-${quando}`;
+}
+/* Foto que já subiu continua no endereço antigo; a que ainda não subiu vai
+   para o endereço novo, mesmo que a ficha tenha guardado o antigo. */
+function stDestino(fo){ return (fo.enviada && fo.arquivo) || stCaminho(fo); }
+/* A ficha como ela está AGORA no aparelho. Enviar uma foto leva segundos, e
+   nesse meio tempo o escritório ou o próprio fiscal pode ter mexido nela. */
+async function fichaAgora(fo){
+  try{ return (fo && fo.id != null && await dbPeloId('fotos', fo.id)) || fo; }catch(e){ return fo; }
+}
 function stCaminho(fo){
   /* Uma pasta por relatório: mantém as fotos do mesmo dia/equipe juntas. */
-  const rel = String(fo.relatorioUid || 'sem-relatorio').slice(-16);
-  return `${rel}/furo-${String(fo.furoNum).padStart(3,'0')}-${fo.tipo}.jpg`;
+  return stBase(fo) + '.jpg';
 }
 /* Miniatura: a mesma foto carimbada, mas estreita. É ela que o escritório
    mostra na lista, na galeria e no documento — onde a foto sai com poucos
@@ -2307,8 +2358,7 @@ function stCaminho(fo){
    original, e é o que segura a conta de tráfego da nuvem: um dia de trabalho
    tem mil fotos, e cada vez que alguém abre o relatório elas descem de novo. */
 function stCaminhoMini(fo){
-  const rel = String(fo.relatorioUid || 'sem-relatorio').slice(-16);
-  return `${rel}/furo-${String(fo.furoNum).padStart(3,'0')}-${fo.tipo}-mini.jpg`;
+  return stBase(fo) + '-mini.jpg';
 }
 const MINI_LARGURA = 480;   /* a 47 mm no papel dá ~260 pontos por polegada */
 function stUrlPublica(caminho){
@@ -2867,9 +2917,9 @@ async function seqRecebeuFoto(input){
       enviada:false, url:'', arquivo:'',
       lancadoPor:ID.nome, dispositivo:ID.dispositivo
     };
-    registro.arquivo = stCaminho(registro);
     if(ja){ registro.uid = ja.uid; registro.id = ja.id; }
     else   { registro.uid = novoUid(); }
+    registro.arquivo = stCaminho(registro);      /* depende do uid: vem depois dele */
     registro._ts = Date.now(); registro._user = ID.nome || 'campo';
     const fotoUid = registro.uid;
 
@@ -2936,9 +2986,12 @@ async function completarCarimbos(quantas){
         dataHora:fo.dataHora, lat:fo.lat, lng:fo.lng, alt:fo.alt,
         heading:fo.heading, direcao:fo.direcao, indice:fo.indice, endereco:end, mapa
       });
+      /* enquanto buscava o endereço a foto pode ter subido ou sido refeita */
+      const atual = await fichaAgora(fo);
+      if(atual.enviada || atual.dataHora !== fo.dataHora || !(await dbPeloId('imagens', im.id))) continue;
       await _rawPut('imagens', {...im, carimbada:nova, completa:true});
       await miniGravar(fo.uid, nova);
-      await dbPut('fotos', {...fo, endereco:end, enderecoOk:true, temMapa:!!mapa});
+      await dbPut('fotos', {...atual, endereco:end, enderecoOk:true, temMapa:!!mapa});
       feitas++;
     }
   }catch(e){ console.warn(e); }
@@ -3276,7 +3329,8 @@ async function seqEnviarFotos(silencioso){
   }
   let ok = 0, falhas = 0;
   for(let i=0;i<pend.length;i++){
-    const fo = pend[i];
+    const fo = await fichaAgora(pend[i]);
+    if(fo.enviada && fo.url){ ok++; continue; }     /* o envio de fundo chegou antes */
     alerta('s-prog', `Enviando foto <b>${i+1}</b> de <b>${pend.length}</b>...
       <div class="barra"><div style="width:${Math.round((i/pend.length)*100)}%"></div></div>`, 0);
     try{
@@ -3297,7 +3351,8 @@ async function seqEnviarFotos(silencioso){
           await miniGravar(fo.uid, carimbada);   /* o carimbo mudou: a miniatura também */
         }catch(e){ console.warn('endereço adiado', e); }
       }
-      const url = await stEnviar(fo.arquivo || stCaminho(fo), carimbada);
+      const caminho = stDestino(fo);
+      const url = await stEnviar(caminho, carimbada);
       /* A miniatura viaja junto. Se falhar, a foto já está lá — o escritório
          só vai gastar um pouco mais para mostrá-la. */
       let urlMini = '', arquivoMini = '';
@@ -3305,8 +3360,10 @@ async function seqEnviarFotos(silencioso){
         arquivoMini = stCaminhoMini(fo);
         urlMini = await stEnviar(arquivoMini, await encolher(carimbada, MINI_LARGURA, 0.66));
       }catch(e){ console.warn('sem miniatura', e); urlMini = ''; arquivoMini = ''; }
-      await dbPut('fotos', {...fo, enviada:true, url, urlMini, arquivoMini,
-        enviadaEm:new Date().toISOString()});
+      const atual = await fichaAgora(fo);
+      if(atual.dataHora !== fo.dataHora){ falhas++; continue; }   /* foi tirada de novo: sobe a nova na próxima */
+      await dbPut('fotos', {...atual, endereco:fo.endereco, enderecoOk:fo.enderecoOk, temMapa:fo.temMapa,
+        enviada:true, url, urlMini, arquivoMini, arquivo:caminho, enviadaEm:new Date().toISOString()});
       /* Libera espaço. Depois de enviada, a foto inteira está guardada na nuvem
          e no escritório. No aparelho fica só o tamanho que o relatório do campo
          precisa (47 mm no papel) — é o que segura o app leve depois de semanas
@@ -3447,7 +3504,7 @@ async function enviarPendentes(){
       try{ im = await dbPeloId('imagens', id); }catch(e){}
       if(!im){ DRENO.puladas++; continue; }
 
-      const fo = fichas.get(im.fotoUid);
+      const fo = await fichaAgora(fichas.get(im.fotoUid));
       /* imagem órfã (o furo foi apagado): não tem para onde ir, só ocupa lugar */
       if(!fo){ await _rawDel('imagens', id); DRENO.puladas++; DRENO.bytes += tamanhoDe(im); continue; }
 
@@ -3525,7 +3582,7 @@ async function subirUmaFoto(fo, im){
     }catch(e){ /* sem endereço o carimbo vale do mesmo jeito */ }
   }
 
-  const caminho = fo.arquivo || stCaminho(fo);
+  const caminho = stDestino(fo);
   const url = await stEnviar(caminho, carimbada);
   if(!url) return false;
 
@@ -3538,8 +3595,10 @@ async function subirUmaFoto(fo, im){
   /* a miniatura local precisa existir ANTES de jogar os bytes fora */
   await garantirMini({...fo, urlMini}, {carimbada});
 
-  await dbPut('fotos', {...fo, enviada:true, url, urlMini, arquivoMini, arquivo:caminho,
-    enviadaEm:new Date().toISOString()});
+  const atual = await fichaAgora(fo);
+  if(atual.dataHora !== fo.dataHora) return false;    /* foi tirada de novo: os bytes novos ficam e sobem depois */
+  await dbPut('fotos', {...atual, endereco:fo.endereco, enderecoOk:fo.enderecoOk, temMapa:fo.temMapa,
+    enviada:true, url, urlMini, arquivoMini, arquivo:caminho, enviadaEm:new Date().toISOString()});
   return true;
 }
 
