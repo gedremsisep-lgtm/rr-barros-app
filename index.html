@@ -469,7 +469,7 @@ button,input,select,textarea{font-family:inherit;font-size:16px;color:var(--text
    Companheiro do sistema de Relatório Fotográfico. Funciona offline e
    sincroniza pela mesma tabela na nuvem usada pelo computador.
    ====================================================================== */
-const APP_VERSION = '20261228-050';
+const APP_VERSION = '20261230-051';
 
 /* ======================================================================
    CONFIGURAÇÃO DA NUVEM — preencha UMA VEZ, antes de publicar o app.
@@ -1011,11 +1011,104 @@ async function enviar(){
   try{ return await _enviarFila(); }
   finally{ ENVIANDO=0; pintarChip(); }
 }
+/* Excluir tira do sistema, não do banco (pedido de 30/12/2026).
+   Antes a exclusão regravava o registro com o conteúdo VAZIO: a linha ficava
+   na nuvem, mas não havia mais o que recuperar. Agora só a marca "deletado"
+   muda; o conteúdo que estava no banco continua lá. */
+async function marcarExcluidos(uids){
+  for(let i=0;i<uids.length;i+=40){
+    const lista = uids.slice(i,i+40).map(u=>'"'+String(u).replace(/["\\]/g,'')+'"').join(',');
+    await syncFetch(`${SYNC.tabela}?org=eq.${encodeURIComponent(SYNC.org)}&uid=in.(${encodeURIComponent(lista)})`, {
+      method:'PATCH', headers:{Prefer:'return=minimal'},
+      body:JSON.stringify({deletado:true, atualizado_em:new Date().toISOString()})
+    });
+  }
+}
+/* O que foi excluído neste celular fica guardado à parte até chegar à Lixeira do
+   escritório: a ficha inteira e, se a foto ainda não tinha subido, a imagem.
+   É outro banco do navegador de propósito: mudar a versão do principal
+   impediria o app de abrir se fosse preciso voltar à versão anterior. */
+let _EXC_DB = null;
+function excDB(){
+  return _EXC_DB || (_EXC_DB = new Promise((res,rej)=>{
+    const q = indexedDB.open('RRBARROS_APP_EXCLUIDOS', 1);
+    q.onupgradeneeded = ()=>q.result.createObjectStore('itens', {keyPath:'uid'});
+    q.onsuccess = ()=>res(q.result);
+    q.onerror = ()=>{ _EXC_DB = null; rej(q.error); };
+  }));
+}
+async function excOp(modo, fn){
+  const d = await excDB();
+  return new Promise((res,rej)=>{
+    const tx = d.transaction('itens', modo), q = fn(tx.objectStore('itens'));
+    tx.oncomplete = ()=>res(q && q.result);
+    tx.onerror = tx.onabort = ()=>rej(tx.error || new Error('falha no guardado de excluídos'));
+  });
+}
+const excPega   = uid=>excOp('readonly',  s=>s.get(uid));
+const excPoe    = it =>excOp('readwrite', s=>s.put(it));
+const excTira   = uid=>excOp('readwrite', s=>s.delete(uid));
+const excChaves = ()=> excOp('readonly',  s=>s.getAllKeys());
+/* Guarda ANTES de tirar da tela. Se não der para guardar, lança erro e nada é excluído. */
+async function guardarExcluido(store, rec, descricao, motivo, lote){
+  const registro = {...rec}; delete registro.id;
+  let imagem = '';
+  if(store==='fotos' && !(rec.enviada && rec.url)){
+    const im = await dbUm('imagens','fotoUid',rec.uid);
+    imagem = (im && (im.carimbada || im.original)) || '';
+  }
+  await excPoe({uid:rec.uid, store, imagem, naLixeira:false, ficha:{
+    uid:'lx_'+store+'_'+rec.uid, origem:store, refUid:rec.uid, registro, lote:lote||'',
+    descricao, motivo:motivo||'', excluidoPor:ID.nome||'campo', excluidoLogin:ID.login||'',
+    excluidoEm:new Date().toISOString(), maquina:ID.dispositivo||'Celular', _ts:Date.now(), _user:ID.nome||'campo'}});
+}
+function linhaLixeira(ficha){
+  return {uid:ficha.uid, org:SYNC.org, store:'lixeira', dados:ficha, deletado:false, atualizado_em:new Date().toISOString()};
+}
+/* Imagem de foto excluída antes de subir: sobe depois, e o endereço vai para
+   a Lixeira — ou para a própria foto, se o escritório já a repôs. */
+let EXC_SUBINDO = false;
+async function enviarExcluidas(){
+  if(EXC_SUBINDO || !conectado() || !navigator.onLine || !pode('enviar')) return;
+  EXC_SUBINDO = true;
+  try{
+    for(const uid of await excChaves()){
+      const it = await excPega(uid);
+      if(!it) continue;
+      if(!it.naLixeira){   /* a fila se perdeu no caminho: pede de novo */
+        if(!lerFila().some(i=>i.uid===uid)) fila(it.store, uid, true);
+        continue;
+      }
+      if(!it.imagem){ await excTira(uid); continue; }
+      const reg = {...it.ficha.registro};
+      reg.arquivo = stCaminho(reg);
+      reg.url = await stEnviar(reg.arquivo, it.imagem);
+      try{ reg.arquivoMini = stCaminhoMini(reg); reg.urlMini = await stEnviar(reg.arquivoMini, await encolher(it.imagem, MINI_LARGURA, 0.66)); }
+      catch(e){ console.warn('sem miniatura na nuvem', e); }
+      reg.enviada = true; reg.enviadaEm = new Date().toISOString();
+      const novos = {}; for(const k of ['arquivo','url','arquivoMini','urlMini','enviada','enviadaEm']) if(reg[k]!==undefined) novos[k] = reg[k];
+      const base = `${SYNC.tabela}?org=eq.${encodeURIComponent(SYNC.org)}&uid=eq.`;
+      for(const alvo of [it.ficha.uid, uid]){
+        const ln = (await (await syncFetch(base+encodeURIComponent(alvo)+'&select=dados',{method:'GET'})).json())[0];
+        if(!ln || !ln.dados) continue;
+        const dados = alvo===uid ? {...ln.dados, ...novos} : {...ln.dados, registro:{...ln.dados.registro, ...novos}};
+        await syncFetch(base+encodeURIComponent(alvo), {method:'PATCH', headers:{Prefer:'return=minimal'},
+          body:JSON.stringify({dados, atualizado_em:new Date().toISOString()})});
+      }
+      await excTira(uid);
+    }
+  }catch(e){ console.warn('foto excluída sobe na próxima', e); }
+  finally{ EXC_SUBINDO = false; }
+}
 async function _enviarFila(){
   const f=lerFila(); if(!f.length) return 0;
-  const lote=[];
+  const lote=[], excluir=[], guardados=[];
   for(const it of f){
-    if(it.del){ lote.push({uid:it.uid,org:SYNC.org,store:it.store,dados:{},deletado:true,atualizado_em:new Date().toISOString()}); continue; }
+    if(it.del){
+      const g = await excPega(it.uid).catch(()=>null);
+      if(g && !g.naLixeira){ lote.push(linhaLixeira(g.ficha)); guardados.push(it.uid); }
+      excluir.push(it.uid); continue;
+    }
     const all=await dbGetAll(it.store);
     const rec=all.find(x=>x.uid===it.uid); if(!rec) continue;
     const limpo={...rec}; delete limpo.id;
@@ -1034,13 +1127,18 @@ async function _enviarFila(){
     await syncFetch(SYNC.tabela,{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},
       body:JSON.stringify(lote.slice(i,i+3))});
   }
+  await marcarExcluidos(excluir);
+  for(const uid of guardados){
+    const g = await excPega(uid); if(!g) continue;
+    if(g.imagem) await excPoe({...g, naLixeira:true}); else await excTira(uid);
+  }
   /* Remove só o que foi enviado: um furo salvo durante o envio continua na fila. */
   const enviados=new Map(f.map(i=>[i.store+'|'+i.uid, i.ts]));
   gravarFila(lerFila().filter(i=>{
     const t=enviados.get(i.store+'|'+i.uid);
     return !(t!==undefined && i.ts<=t);
   }));
-  return lote.length;
+  return lote.length - guardados.length + excluir.length;
 }
 /* ---- lista de usuários, do zero ---------------------------------------
    O `baixar()` é incremental: ele só pede o que mudou depois da última
@@ -1225,6 +1323,7 @@ async function sincronizar(silencioso){
     const env=await enviar();
     localStorage.setItem('rrbapp_quando',new Date().toISOString());
     localStorage.removeItem('rrbapp_erro');
+    enviarExcluidas();   /* de fundo: não segura a sincronização */
     let bai=0;
     if(!(BAIXANDO && Date.now()-BAIXANDO<900000)){
       BAIXANDO=Date.now(); pintarChip();
@@ -2618,11 +2717,16 @@ async function seqSetCampo(uid, campo, valor){
 function seqExcluirFuro(uid, num){
   if(!pode('excluir')){ alerta('s-err', esc(avisoLimite('excluir'))); return; }
   confirmarSheet('Excluir furo '+num,
-    'O furo e as fotos dele saem deste aparelho <b>e do escritório</b> na próxima sincronização. Não dá para desfazer.',
+    'O furo e as fotos dele saem deste aparelho <b>e do sistema do escritório</b> na próxima sincronização. Eles continuam no banco de dados, e o escritório pode repor pela Lixeira.',
     async()=>{
       const todos = await dbGetAll('furos');
       const f = todos.find(x=>x.uid===uid);
       const fts = await seqFotosDe(uid);
+      const rot = `Furo ${num} · ${fmtData(f && f.data)} · ${(f && f.equipe)||''}`;
+      try{
+        for(const ft of fts) await guardarExcluido('fotos', ft, `${rot} · ${ft.tipo}`, 'furo excluído no celular');
+        if(f) await guardarExcluido('furos', f, rot, 'excluído no celular');
+      }catch(e){ alerta('s-err','Não deu para guardar uma cópia, então nada foi excluído: '+esc(e.message||e)); return; }
       for(const ft of fts){
         const im = await dbUm('imagens','fotoUid',ft.uid);
         if(im) await _rawDel('imagens', im.id);
@@ -2639,9 +2743,19 @@ function seqExcluirFuro(uid, num){
 function excluirRelatorio(uid){
   if(!pode('excluir')){ alerta('m-err', esc(avisoLimite('excluir'))); return; }
   confirmarSheet('Excluir relatório',
-    'O relatório, os furos e as fotos dele são apagados neste aparelho <b>e no escritório</b> na próxima sincronização. Não dá para desfazer.',
+    'O relatório, os furos e as fotos dele saem deste aparelho <b>e do sistema do escritório</b> na próxima sincronização. Eles continuam no banco de dados, e o escritório pode repor pela Lixeira.',
     async()=>{
       const furos = await relFuros(uid);
+      try{
+        const lote = novoUid(), mot = 'relatório excluído no celular';
+        const rr = (await dbGetAll('relatorios')).find(x=>x.uid===uid);
+        for(const f of furos){
+          const rot = `Furo ${f.num} · ${fmtData(f.data)} · ${f.equipe||''}`;
+          for(const ft of await seqFotosDe(f.uid)) await guardarExcluido('fotos', ft, `${rot} · ${ft.tipo}`, mot, lote);
+          await guardarExcluido('furos', f, rot, mot, lote);
+        }
+        if(rr) await guardarExcluido('relatorios', rr, `Relatório ${relCod(rr)} · ${fmtData(rr.data)} · ${rr.equipe||''}`, mot, lote);
+      }catch(e){ alerta('m-err','Não deu para guardar uma cópia, então nada foi excluído: '+esc(e.message||e)); return; }
       for(const f of furos){
         for(const ft of await seqFotosDe(f.uid)){
           const im = await dbUm('imagens','fotoUid',ft.uid);
@@ -2657,7 +2771,7 @@ function excluirRelatorio(uid){
       if(REL_ATUAL && REL_ATUAL.uid===uid) REL_ATUAL = null;
       await renderMeus();
       if(TELA==='seq') await seqRender();
-      alerta('m-ok','Relatório excluído.');
+      alerta('m-ok','Relatório excluído do sistema. Continua no banco de dados.');
       if(navigator.onLine && conectado()) sincronizar(true);
     });
 }
