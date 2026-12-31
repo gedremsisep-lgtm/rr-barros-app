@@ -1,6 +1,6 @@
 {
-  "systemVersion": "20261230-052",
+  "systemVersion": "20261231-053",
   "exeVersion": "1.1.0",
-  "publicadoEm": "2026-12-31T00:07:04Z",
-  "notas": "App 051 e Sistema 052: excluir tira do sistema e mantem no banco; Lixeira repoe o relatorio inteiro"
+  "publicadoEm": "2026-12-31T12:31:40Z",
+  "notas": "App 052 e Sistema 053: banco novo. Entre uma vez com o seu usuario e senha"
 }

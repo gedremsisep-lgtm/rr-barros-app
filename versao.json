@@ -1,8 +1,8 @@
 {
-  "appVersion": "20261230-051",
+  "appVersion": "20261231-052",
   "apkVersionCode": 6,
   "apkVersionName": "1.5",
   "apkUrl": "https://gedremsisep-lgtm.github.io/rr-barros-app/RR-Barros.apk",
-  "publicadoEm": "2026-12-31T00:07:04Z",
-  "notas": "App 051 e Sistema 052: excluir tira do sistema e mantem no banco; Lixeira repoe o relatorio inteiro"
+  "publicadoEm": "2026-12-31T12:31:40Z",
+  "notas": "App 052 e Sistema 053: banco novo. Entre uma vez com o seu usuario e senha"
 }
