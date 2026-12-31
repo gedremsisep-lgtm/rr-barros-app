@@ -1,6 +1,6 @@
 {
-  "systemVersion": "20261228-051",
+  "systemVersion": "20261230-052",
   "exeVersion": "1.1.0",
-  "publicadoEm": "2026-12-28T12:15:56Z",
-  "notas": "App 050 e Sistema 051: cada foto com endereco proprio na nuvem, sem gravar por cima de outra, e foto enviada nao perde mais a ligacao com o furo"
+  "publicadoEm": "2026-12-31T00:07:04Z",
+  "notas": "App 051 e Sistema 052: excluir tira do sistema e mantem no banco; Lixeira repoe o relatorio inteiro"
 }
